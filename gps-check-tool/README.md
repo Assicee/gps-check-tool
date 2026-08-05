@@ -20,7 +20,7 @@ python run.py data/Path.txt --show
 
 ### 2. 生成交互 Folium HTML 地图
 
-```bash
+```bashpy
 python run.py data/Path.txt --html map.html
 ```
 
