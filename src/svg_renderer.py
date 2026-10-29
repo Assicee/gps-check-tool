@@ -1,18 +1,25 @@
 import networkx as nx
 
 
-def make_svg_map(G: nx.Graph, points: list, out_html: str = 'out_network_only.html'):
+def make_svg_map(G: nx.Graph, points: list, out_html: str = 'out_network_only.html', tracks=None):
     """
     Create a standalone HTML file containing an SVG-only rendering of the road network
     and points. Includes simple zoom controls, layer toggles, hover tooltips and a
     "Connect points" toggle that draws a polyline between points in given order.
+
+    Optional `tracks`: list of {'name': str, 'coords': [(lat, lon), ...]} vehicle track
+    polylines rendered as an extra toggleable layer.
     """
-    # collect coordinates from graph and points
+    # collect coordinates from graph, points and tracks
     lons = [G.nodes[n]['lon'] for n in G.nodes]
     lats = [G.nodes[n]['lat'] for n in G.nodes]
     for p in points:
         lons.append(p['lon'])
         lats.append(p['lat'])
+    for t in (tracks or []):
+        for lat, lon in t['coords']:
+            lons.append(lon)
+            lats.append(lat)
 
     if not lons or not lats:
         min_lon = min_lat = 0.0
@@ -43,7 +50,20 @@ def make_svg_map(G: nx.Graph, points: list, out_html: str = 'out_network_only.ht
         x, y = to_px(p['lon'], p['lat'])
         dist = p.get('distance', None)
         dist_text = f"{dist:.3f} m" if dist is not None else ''
-        point_elems.append({'id': f'p{i}', 'x': x, 'y': y, 'dist': dist_text})
+        point_elems.append({'id': f'p{i}', 'x': x, 'y': y, 'dist': dist_text,
+                            'vin': p.get('vin', ''), 'ts': p.get('ts', '')})
+
+    # vehicle track polylines (distinct palette from road pathids)
+    track_elems = []
+    track_palette = ['#e41a1c', '#ff7f00', '#a6761d', '#6a3d9a', '#b15928', '#cab2d6']
+    for ti, t in enumerate(tracks or []):
+        coords_px = [to_px(lon, lat) for (lat, lon) in t['coords']]
+        if not coords_px:
+            continue
+        pts_str = ' '.join(f'{x:.2f},{y:.2f}' for x, y in coords_px)
+        track_elems.append({'name': str(t.get('name', f'track{ti}')),
+                            'points': pts_str,
+                            'color': track_palette[ti % len(track_palette)]})
 
     connect_coords = "".join([f"{pe['x']:.2f},{pe['y']:.2f} " for pe in point_elems]).strip()
 
@@ -97,6 +117,7 @@ def make_svg_map(G: nx.Graph, points: list, out_html: str = 'out_network_only.ht
   .road-label {{ font-size: 9px; fill: #222; pointer-events: none; text-anchor: middle; }}
   .point {{ fill: green; stroke: #004400; stroke-width: 0.5; }}
   .point.highlight {{ fill: yellow; stroke: orange; r: 4; }}
+  .track {{ stroke-width: 2.5; fill: none; opacity: 0.85; stroke-linecap: round; stroke-linejoin: round; }}
   .connect {{ stroke: red; stroke-width: 2; fill:none; stroke-dasharray: 4 2 }}
 </style>
 </head>
@@ -105,6 +126,7 @@ def make_svg_map(G: nx.Graph, points: list, out_html: str = 'out_network_only.ht
   <button id="zoom_in">+</button>
   <button id="zoom_out">-</button>
   <label><input type="checkbox" id="show_roads" checked> Roads</label><br>
+  <label><input type="checkbox" id="show_tracks" checked> Vehicle tracks</label><br>
   <label><input type="checkbox" id="show_points" checked> Points</label><br>
   <label><input type="checkbox" id="show_connect"> Connect points</label>
 </div>
@@ -123,9 +145,15 @@ def make_svg_map(G: nx.Graph, points: list, out_html: str = 'out_network_only.ht
         html += f"      <text class='road-label' x='{label['x']:.2f}' y='{label['y']:.2f}'>{label['pathid']}</text>\n"
 
     html += '    </g>\n'
+    if track_elems:
+        html += '    <g id="tracks">\n'
+        for te in track_elems:
+            html += f"      <polyline class='track' points='{te['points']}' stroke='{te['color']}'><title>{te['name']}</title></polyline>\n"
+        html += '    </g>\n'
     html += '    <g id="points">\n'
     for pe in point_elems:
-        html += f'      <circle id="{pe['id']}" class="point" cx="{pe['x']:.2f}" cy="{pe['y']:.2f}" r="1" data-dist="{pe['dist']}" />\n'
+        html += (f'      <circle id="{pe['id']}" class="point" cx="{pe['x']:.2f}" cy="{pe['y']:.2f}" r="1" '
+                 f'data-dist="{pe['dist']}" data-vin="{pe['vin']}" data-ts="{pe['ts']}" />\n')
     html += '    </g>\n'
     html += f'    <g id="connect" style="display:none">\n      <polyline class="connect" points="{connect_coords}" />\n    </g>\n'
     html += '  </g>\n</svg>\n'
@@ -136,6 +164,7 @@ def make_svg_map(G: nx.Graph, points: list, out_html: str = 'out_network_only.ht
   var rootg = document.getElementById('rootg');
   var tooltip = document.getElementById('tooltip');
   var showRoads = document.getElementById('show_roads');
+  var showTracks = document.getElementById('show_tracks');
   var showPoints = document.getElementById('show_points');
   var showConnect = document.getElementById('show_connect');
   var zoomInBtn = document.getElementById('zoom_in');
@@ -202,6 +231,10 @@ def make_svg_map(G: nx.Graph, points: list, out_html: str = 'out_network_only.ht
   showRoads.addEventListener('change', function(){
     document.getElementById('roads').style.display = showRoads.checked ? '' : 'none';
   });
+  showTracks.addEventListener('change', function(){
+    var g = document.getElementById('tracks');
+    if (g) g.style.display = showTracks.checked ? '' : 'none';
+  });
   showPoints.addEventListener('change', function(){
     document.getElementById('points').style.display = showPoints.checked ? '' : 'none';
   });
@@ -214,7 +247,13 @@ def make_svg_map(G: nx.Graph, points: list, out_html: str = 'out_network_only.ht
   circles.forEach(function(c){
     c.addEventListener('mouseenter', function(e){
       var dist = c.getAttribute('data-dist');
-      tooltip.textContent = dist ? ('Distance: ' + dist) : '';
+      var vin = c.getAttribute('data-vin');
+      var ts = c.getAttribute('data-ts');
+      var lines = [];
+      if (dist) lines.push('Distance: ' + dist);
+      if (vin) lines.push('VIN: ' + vin);
+      if (ts) lines.push('Time: ' + ts);
+      tooltip.textContent = lines.join('  |  ');
       tooltip.style.display = 'block';
       tooltip.style.left = (e.pageX + 10) + 'px';
       tooltip.style.top = (e.pageY + 10) + 'px';

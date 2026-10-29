@@ -50,6 +50,36 @@ python run.py data/Path.txt --points data/point.txt --svg out_network_only.html
 python run.py data/Path.txt --svg out_network_only.html --split-by-pathid
 ```
 
+### 6. 数据库模式：MySQL 路网 + TDengine 车辆轨迹
+
+从 MySQL `path` 表读取路网（按 `route_network_id` 过滤，自动跳过 `deleted=1`），
+从 TDengine 超级表（REST 接口，无需安装客户端）读取车辆定位轨迹，
+同图渲染并计算每个定位点到路网的最近距离：
+
+```bash
+# 先复制配置模板并填入真实连接信息
+copy config.example.json config.json
+
+# 默认取最近 30 分钟所有车辆的轨迹
+python run.py --db --html check.html
+
+# 指定车辆、时间窗、路网范围，并把取数结果缓存下来
+python run.py --db --route-network-id 3 --vin LSGxxxxxx --vin LSGyyyyyy ^
+    --start "2026-10-29 13:00:00" --end "2026-10-29 14:00:00" ^
+    --cache fetch_result.json --html check.html
+
+# 之后不连数据库，直接用缓存重跑/调图
+python run.py --from-cache fetch_result.json --svg check.svg.html
+```
+
+说明：
+- MySQL 只读取 `path` 表（`points` 列，可用 `--path-field` 换成 `sample_points` 等列）；
+  `points` 字段解析兼容 JSON 数组、对象列表、`{"points": [...]}` 包装以及 `"lon,lat;lon,lat"` 字符串。
+- TDengine 走 JDBC `TAOS-RS` 同款的 REST 接口（如 `100.90.219.15:38004`），
+  `longitude/latitude` 是 NCHAR 字符串，读取时自动转 float，无法解析的行会被跳过并计数。
+- 不给 `--start/--end` 时默认查询最近 `--minutes`（默认 30）分钟。
+- 输出图里包含可开关的 “Vehicle tracks” 图层；悬停点位可看到 最近距离 / VIN / 时间。
+
 ## 参数说明
 
 - `file`：输入路径文件，支持 JSON 数组格式，每个对象包含 `points`。
@@ -60,6 +90,32 @@ python run.py data/Path.txt --svg out_network_only.html --split-by-pathid
 - `--save`：保存 Matplotlib 图像到文件。
 - `--no-show`：不弹出 Matplotlib 窗口。
 - `--precision`：经纬度坐标四舍五入精度，默认为 `6`。
+
+### 数据库模式参数
+
+- `--db`：启用数据库模式（MySQL 取路网 + TDengine 取轨迹），不再读取本地路径/点文件。
+- `--config`：连接配置 JSON，默认 `config.json`（模板见 `config.example.json`）。
+- `--route-network-id`：按 `path.route_network_id` 过滤路网；不传则用配置里的 `query.route_network_id`，都没有则取全部未删除路径。
+- `--path-field`：使用 `path` 表哪个点位列（`points`/`sample_points`/`control_points`/...）。
+- `--vin`：车辆 VIN 过滤，可重复传；不传查全部车辆。
+- `--start` / `--end`：TDengine 时间窗，格式 `"YYYY-MM-DD HH:MM:SS"`。
+- `--minutes`：未给时间窗时，取最近 N 分钟（默认 30）。
+- `--cache`：把本次取到的路网+轨迹存成 JSON；`--from-cache` 从该文件离线重跑（不连库）。
+
+## 数据库配置
+
+`config.json` 结构（复制 `config.example.json` 修改）：
+
+```json
+{
+  "mysql":    {"host": "...", "port": 3306, "user": "...", "password": "...", "database": "..."},
+  "tdengine": {"host": "100.90.219.15", "port": 38004, "user": "root", "password": "...",
+               "database": "...", "stable": "vehicle_position"},
+  "query":    {"route_network_id": null, "points_field": "points"}
+}
+```
+
+`CHANGE_ME` 是占位符，程序遇到占位符会直接报错提醒，不会拿假值去连库。
 
 ## 数据格式
 

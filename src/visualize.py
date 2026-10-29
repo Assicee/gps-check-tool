@@ -72,9 +72,17 @@ def make_folium_map(G: nx.Graph, out_html: str = 'map.html'):
     return out_html
 
 
-def make_folium_map_with_points(G: nx.Graph, points: list, out_html: str = 'map.html'):
+def make_folium_map_with_points(G: nx.Graph, points: list, out_html: str = 'map.html', tracks=None):
+    """Render network + check points + optional vehicle tracks.
+
+    `tracks`: list of {'name': str, 'coords': [(lat, lon), ...]}.
+    """
     lats = [G.nodes[n]['lat'] for n in G.nodes]
     lons = [G.nodes[n]['lon'] for n in G.nodes]
+    if not lats:
+        for t in (tracks or []):
+            lats.extend(lat for lat, lon in t['coords'])
+            lons.extend(lon for lat, lon in t['coords'])
     if not lats:
         m = folium.Map(location=[0,0], zoom_start=2)
     else:
@@ -103,18 +111,44 @@ def make_folium_map_with_points(G: nx.Graph, points: list, out_html: str = 'map.
 
     geojson = {'type': 'FeatureCollection', 'features': features_list}
 
-    gj = folium.GeoJson(
-        geojson,
-        name='GeoJSON Points',
-        tooltip=folium.GeoJsonTooltip(fields=['distance'], aliases=['Distance (m):'], localize=True, labels=True, sticky=True),
-        highlight_function=lambda f: {'weight':3, 'color':'yellow', 'fillColor':'yellow'},
-    )
+    # Tooltip shows whichever fields actually exist on the points (distance, vin, ts, ...)
+    present = set()
+    for feat in features_list:
+        present.update(feat['properties'].keys())
+    tooltip_fields = [f for f in ('distance', 'vin', 'ts', 'speed', 'heading') if f in present]
+    gj_kwargs = {
+        'name': 'GeoJSON Points',
+        'highlight_function': lambda f: {'weight':3, 'color':'yellow', 'fillColor':'yellow'},
+    }
+    if tooltip_fields:
+        gj_kwargs['tooltip'] = folium.GeoJsonTooltip(
+            fields=tooltip_fields,
+            aliases=[f + ': ' for f in tooltip_fields],
+            localize=True, labels=True, sticky=True)
+    gj = folium.GeoJson(geojson, **gj_kwargs)
     gj.add_to(m)
+
+    # Vehicle track polylines (toggleable layer)
+    if tracks:
+        track_palette = ['#e41a1c', '#ff7f00', '#a6761d', '#6a3d9a', '#b15928', '#cab2d6']
+        tracks_fg = folium.FeatureGroup(name='Vehicle tracks', show=True)
+        for ti, t in enumerate(tracks):
+            coords = [(lat, lon) for (lat, lon) in t['coords']]
+            if len(coords) >= 2:
+                pl = folium.PolyLine(coords, color=track_palette[ti % len(track_palette)],
+                                     weight=3, opacity=0.85)
+                pl.add_to(tracks_fg)
+        tracks_fg.add_to(m)
 
     # Visible circle markers (pixel radius) so points remain clear when zooming
     markers_fg = folium.FeatureGroup(name='Markers', show=True)
     for p in points:
-        tooltip_text = f"Distance: {p.get('distance', 0):.2f} m"
+        tip_lines = [f"Distance: {p.get('distance', 0):.2f} m"]
+        if p.get('vin'):
+            tip_lines.append(f"VIN: {p['vin']}")
+        if p.get('ts'):
+            tip_lines.append(f"Time: {p['ts']}")
+        tooltip_text = ' | '.join(tip_lines)
         # radius in pixels; keep small so it's not thicker than road lines (polyline weight ~2)
         cm = folium.CircleMarker(location=(p['lat'], p['lon']), radius=1, color='green', weight=1, fill=True, fillOpacity=0.9)
         cm.add_child(folium.Tooltip(tooltip_text, sticky=True))

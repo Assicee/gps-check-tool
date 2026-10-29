@@ -1,0 +1,24 @@
+{
+  "mysql": {
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "CHANGE_ME",
+    "password": "CHANGE_ME",
+    "database": "CHANGE_ME",
+    "charset": "utf8mb4",
+    "connect_timeout": 10
+  },
+  "tdengine": {
+    "host": "100.90.219.15",
+    "port": 38004,
+    "user": "root",
+    "password": "CHANGE_ME",
+    "database": "CHANGE_ME",
+    "stable": "vehicle_position",
+    "timeout": 30
+  },
+  "query": {
+    "route_network_id": null,
+    "points_field": "points"
+  }
+}
