@@ -6,6 +6,7 @@ Two data source modes:
    vehicle tracks from TDengine stable via the REST interface (no local client needed).
 """
 import argparse
+import json
 import os
 from datetime import datetime, timedelta
 
@@ -21,11 +22,18 @@ DEFAULT_POINTS = r"D:\workSpace\gps-check-tool\src\data\point.txt"
 DEFAULT_CONFIG = r"D:\workSpace\gps-check-tool\config.json"
 
 
-def resolve_time_window(args):
-    """Return (start, end) strings for the TDengine query."""
-    if args.start or args.end:
-        return args.start, args.end
-    minutes = args.minutes or 30
+def resolve_time_window(args, q=None):
+    """Return (start, end) strings for the TDengine query.
+
+    Priority: CLI --start/--end, then config 'query' section start/end,
+    then a 'minutes' window ending at now (config value, default 30).
+    """
+    q = q or {}
+    start = args.start or q.get('start')
+    end = args.end or q.get('end')
+    if start or end:
+        return start, end
+    minutes = args.minutes or q.get('minutes') or 30
     end = datetime.now()
     start = end - timedelta(minutes=minutes)
     fmt = '%Y-%m-%d %H:%M:%S'
@@ -51,24 +59,52 @@ def main():
 
     # --- database mode options ---
     p.add_argument('--db', action='store_true',
-                   help='Fetch road network from MySQL `path` table and vehicle tracks from TDengine (REST)')
+                   help='Force database mode (MySQL road network + TDengine tracks via REST)')
+    p.add_argument('--file-mode', action='store_true',
+                   help='Force file mode (local path/points files) even if config.json exists')
     p.add_argument('--config', default=DEFAULT_CONFIG, help='DB connection config JSON (default: config.json)')
-    p.add_argument('--route-network-id', type=int, help='Filter the MySQL path table by route_network_id')
+    p.add_argument('--route-network-id', type=int, help='Override config query.route_network_id')
     p.add_argument('--path-field',
                    choices=['points', 'sample_points', 'control_points', 'extend_points', 'extend_points_reverse'],
-                   help='Which point column of the MySQL path table to use (default: config value or "points")')
-    p.add_argument('--vin', action='append', help='Vehicle VIN filter for TDengine (repeatable; omit for all vehicles)')
-    p.add_argument('--start', help='TDengine time window start, e.g. "2026-10-29 13:00:00"')
-    p.add_argument('--end', help='TDengine time window end')
+                   help='Override config query.points_field (default: "points")')
+    p.add_argument('--vin', action='append',
+                   help='Override config query.vins for TDengine (repeatable; empty config + no flag = all vehicles)')
+    p.add_argument('--start', help='Override config query.start, e.g. "2026-10-29 13:00:00"')
+    p.add_argument('--end', help='Override config query.end')
     p.add_argument('--minutes', type=int,
-                   help='Time window length in minutes ending at now (default 30 when --start/--end are not given)')
+                   help='Override config query.minutes (window ending at now; used only when no start/end anywhere)')
     p.add_argument('--cache', help='In --db mode, save the fetched network+tracks to this JSON file for offline reruns')
     p.add_argument('--from-cache', help='Load network+tracks from a previously saved --cache file instead of querying the DB')
 
     args = p.parse_args()
 
+    # ---- mode resolution: CLI flag > config 'mode' > sensible default ----
+    cfg_raw = {}
+    if os.path.exists(args.config):
+        try:
+            with open(args.config, 'r', encoding='utf-8') as f:
+                cfg_raw = json.load(f)
+        except Exception as e:
+            print(f'Warning: cannot parse config {args.config}: {e}')
+    if args.file_mode or args.file != DEFAULT_FILE:
+        mode = 'file'
+    elif args.db:
+        mode = 'db'
+    elif os.path.exists(args.config) and cfg_raw.get('mode', 'db') == 'db':
+        # plain `python run.py` with a config.json present runs database mode
+        mode = 'db'
+    else:
+        mode = 'file'
+
+    out_cfg = cfg_raw.get('output', {})
     if args.html is None and args.svg is None:
-        args.svg = 'out_network_only.html'
+        if mode == 'db':
+            args.html = out_cfg.get('html') or 'check.html'
+            args.svg = out_cfg.get('svg') or 'check.svg.html'
+            if args.cache is None:
+                args.cache = out_cfg.get('cache') or 'fetch_cache.json'
+        else:
+            args.svg = 'out_network_only.html'
 
     network_paths = None
     tracks_map = None       # {vin: [{'ts','lat','lon','speed','heading'}, ...]} (db mode)
@@ -78,7 +114,7 @@ def main():
     if args.from_cache:
         from src.db_source import load_cache
         network_paths, tracks_map = load_cache(args.from_cache)
-    elif args.db:
+    elif mode == 'db':
         from src.db_source import load_config, fetch_paths_from_mysql, fetch_track_from_tdengine, save_cache
         if not os.path.exists(args.config):
             print(f'Config file not found: {args.config}')
@@ -88,10 +124,12 @@ def main():
         q = cfg.get('query', {})
         rni = args.route_network_id if args.route_network_id is not None else q.get('route_network_id')
         pfield = args.path_field or q.get('points_field', 'points')
+        vins = args.vin or q.get('vins') or None
         network_paths = fetch_paths_from_mysql(cfg.get('mysql', {}), route_network_id=rni, points_field=pfield)
-        start, end = resolve_time_window(args)
+        start, end = resolve_time_window(args, q)
         print(f'[td] time window: {start or "(open)"} .. {end or "(open)"}')
-        tracks_map = fetch_track_from_tdengine(cfg.get('tdengine', {}), vins=args.vin, start=start, end=end)
+        print(f"[td] vins filter: {', '.join(vins) if vins else '(all vehicles)'}")
+        tracks_map = fetch_track_from_tdengine(cfg.get('tdengine', {}), vins=vins, start=start, end=end)
         if args.cache:
             save_cache(args.cache, network_paths, tracks_map)
     else:

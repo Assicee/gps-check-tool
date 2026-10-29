@@ -56,10 +56,10 @@ def make_folium_map(G: nx.Graph, out_html: str = 'map.html'):
     lats = [G.nodes[n]['lat'] for n in G.nodes]
     lons = [G.nodes[n]['lon'] for n in G.nodes]
     if not lats:
-        m = folium.Map(location=[0,0], zoom_start=2, max_zoom=100)
+        m = folium.Map(location=[0,0], zoom_start=2, max_zoom=100, tiles=None, prefer_canvas=True)
     else:
         center = (sum(lats)/len(lats), sum(lons)/len(lons))
-        m = folium.Map(location=center, zoom_start=18, max_zoom=100)
+        m = folium.Map(location=center, zoom_start=18, max_zoom=100, tiles=None, prefer_canvas=True)
 
     for u,v in G.edges():
         path = [
@@ -84,10 +84,10 @@ def make_folium_map_with_points(G: nx.Graph, points: list, out_html: str = 'map.
             lats.extend(lat for lat, lon in t['coords'])
             lons.extend(lon for lat, lon in t['coords'])
     if not lats:
-        m = folium.Map(location=[0,0], zoom_start=2)
+        m = folium.Map(location=[0,0], zoom_start=2, max_zoom=24, tiles=None, prefer_canvas=True)
     else:
         center = (sum(lats)/len(lats), sum(lons)/len(lons))
-        m = folium.Map(location=center, zoom_start=18)
+        m = folium.Map(location=center, zoom_start=18, max_zoom=24, tiles=None, prefer_canvas=True)
 
     for u,v in G.edges():
         path = [
@@ -117,7 +117,9 @@ def make_folium_map_with_points(G: nx.Graph, points: list, out_html: str = 'map.
         present.update(feat['properties'].keys())
     tooltip_fields = [f for f in ('distance', 'vin', 'ts', 'speed', 'heading') if f in present]
     gj_kwargs = {
-        'name': 'GeoJSON Points',
+        'name': 'Position points',
+        'style_function': lambda f: {'radius': 2, 'weight': 1, 'color': '#00aa00',
+                                     'fillColor': '#00aa00', 'fillOpacity': 0.9, 'opacity': 1},
         'highlight_function': lambda f: {'weight':3, 'color':'yellow', 'fillColor':'yellow'},
     }
     if tooltip_fields:
@@ -140,20 +142,8 @@ def make_folium_map_with_points(G: nx.Graph, points: list, out_html: str = 'map.
                 pl.add_to(tracks_fg)
         tracks_fg.add_to(m)
 
-    # Visible circle markers (pixel radius) so points remain clear when zooming
-    markers_fg = folium.FeatureGroup(name='Markers', show=True)
-    for p in points:
-        tip_lines = [f"Distance: {p.get('distance', 0):.2f} m"]
-        if p.get('vin'):
-            tip_lines.append(f"VIN: {p['vin']}")
-        if p.get('ts'):
-            tip_lines.append(f"Time: {p['ts']}")
-        tooltip_text = ' | '.join(tip_lines)
-        # radius in pixels; keep small so it's not thicker than road lines (polyline weight ~2)
-        cm = folium.CircleMarker(location=(p['lat'], p['lon']), radius=1, color='green', weight=1, fill=True, fillOpacity=0.9)
-        cm.add_child(folium.Tooltip(tooltip_text, sticky=True))
-        markers_fg.add_child(cm)
-    markers_fg.add_to(m)
+    # (Point markers are drawn by the single GeoJson layer above — a separate
+    # CircleMarker per point used to double the layer cost and made big maps laggy.)
 
     # Connect points layer (hidden by default)
     coords = [(p['lat'], p['lon']) for p in points]

@@ -57,27 +57,32 @@ python run.py data/Path.txt --svg out_network_only.html --split-by-pathid
 同图渲染并计算每个定位点到路网的最近距离：
 
 ```bash
-# 先复制配置模板并填入真实连接信息
+# 先复制配置模板并填入真实连接信息与查询条件（见下方“数据库配置”）
 copy config.example.json config.json
 
-# 默认取最近 30 分钟所有车辆的轨迹
-python run.py --db --html check.html
+# 查询条件（路网 id / VIN / 时间窗）和输出文件名都写在 config.json 里，直接裸跑即可
+python run.py
 
-# 指定车辆、时间窗、路网范围，并把取数结果缓存下来
-python run.py --db --route-network-id 3 --vin LSGxxxxxx --vin LSGyyyyyy ^
+# 想临时换条件才用命令行参数覆盖，不传就用配置文件里的
+python run.py --route-network-id 3 --vin LSGxxxxxx --vin LSGyyyyyy ^
     --start "2026-10-29 13:00:00" --end "2026-10-29 14:00:00" ^
-    --cache fetch_result.json --html check.html
+    --html check.html
+
+# 用本地文件跑旧模式（即使 config.json 存在）
+python run.py --file-mode data/Path.txt --svg out.html
 
 # 之后不连数据库，直接用缓存重跑/调图
 python run.py --from-cache fetch_result.json --svg check.svg.html
 ```
 
 说明：
-- MySQL 只读取 `path` 表（`points` 列，可用 `--path-field` 换成 `sample_points` 等列）；
+- MySQL 只读取 `path` 表（`points` 列，可配置 `query.points_field` 换成 `sample_points` 等列）；
   `points` 字段解析兼容 JSON 数组、对象列表、`{"points": [...]}` 包装以及 `"lon,lat;lon,lat"` 字符串。
 - TDengine 走 JDBC `TAOS-RS` 同款的 REST 接口（如 `100.90.219.15:38004`），
   `longitude/latitude` 是 NCHAR 字符串，读取时自动转 float，无法解析的行会被跳过并计数。
-- 不给 `--start/--end` 时默认查询最近 `--minutes`（默认 30）分钟。
+- 时间写法不带时区标记（如 `2026-10-29 13:30:00`）按**本机时区（北京时间）**解析并自动换算成 UTC 查询；
+  带 `Z` 或 `+08:00` 后缀则按字面时区使用——直接写 `13:30Z` 会查晚上 9 点半，容易踩坑。
+- 配置和命令行都没给 `start/end` 时，查询最近 `minutes`（默认 30）分钟。
 - 输出图里包含可开关的 “Vehicle tracks” 图层；悬停点位可看到 最近距离 / VIN / 时间。
 
 ## 参数说明
@@ -93,13 +98,16 @@ python run.py --from-cache fetch_result.json --svg check.svg.html
 
 ### 数据库模式参数
 
-- `--db`：启用数据库模式（MySQL 取路网 + TDengine 取轨迹），不再读取本地路径/点文件。
+筛选条件（路网 id、VIN、时间窗）**推荐写在 `config.json` 的 `query` 段**，命令行参数仅作临时覆盖：
+
+- `--db`：显式使用数据库模式（MySQL 取路网 + TDengine 取轨迹）。`config.json` 里 `mode` 为 `db` 时可不传。
+- `--file-mode`：强制走本地文件模式（即使存在 `config.json`）；显式传入路径文件位置参数也等价于走文件模式。
 - `--config`：连接配置 JSON，默认 `config.json`（模板见 `config.example.json`）。
-- `--route-network-id`：按 `path.route_network_id` 过滤路网；不传则用配置里的 `query.route_network_id`，都没有则取全部未删除路径。
-- `--path-field`：使用 `path` 表哪个点位列（`points`/`sample_points`/`control_points`/...）。
-- `--vin`：车辆 VIN 过滤，可重复传；不传查全部车辆。
-- `--start` / `--end`：TDengine 时间窗，格式 `"YYYY-MM-DD HH:MM:SS"`。
-- `--minutes`：未给时间窗时，取最近 N 分钟（默认 30）。
+- `--route-network-id`：临时覆盖配置里的 `query.route_network_id`；都没有则取全部未删除路径。
+- `--path-field`：临时覆盖 `query.points_field`（`points`/`sample_points`/`control_points`/...）。
+- `--vin`：临时覆盖 `query.vins`，可重复传；两处都没给则查全部车辆。
+- `--start` / `--end`：临时覆盖 `query.start` / `query.end`，格式 `"YYYY-MM-DD HH:MM:SS"` 或 ISO（如 `"2026-10-23T05:20:00.000Z"`）。
+- `--minutes`：临时覆盖 `query.minutes`；仅当两处都没给时间窗时，取最近 N 分钟（默认 30）。
 - `--cache`：把本次取到的路网+轨迹存成 JSON；`--from-cache` 从该文件离线重跑（不连库）。
 
 ## 数据库配置
@@ -108,12 +116,27 @@ python run.py --from-cache fetch_result.json --svg check.svg.html
 
 ```json
 {
+  "mode": "db",                          // 裸跑 `python run.py` 的默认模式：db 或 file
   "mysql":    {"host": "...", "port": 3306, "user": "...", "password": "...", "database": "..."},
   "tdengine": {"host": "100.90.219.15", "port": 38004, "user": "root", "password": "...",
                "database": "...", "stable": "vehicle_position"},
-  "query":    {"route_network_id": null, "points_field": "points"}
+  "query": {
+    "route_network_id": 459,             // 按 path.route_network_id 过滤路网
+    "points_field": "points",            // 使用哪个点位列
+    "vins": ["LFCDKG7P7S1004066"],      // 车辆 VIN 列表；[] 表示全部车辆
+    "start": "2026-10-29 13:30:00",     // 时间窗起点（不带时区=北京时间，自动转UTC）；null=不限
+    "end":   "2026-10-29 14:00:00",     // 时间窗终点；null=不限
+    "minutes": 30                        // 无 start/end 时取最近 N 分钟
+  },
+  "output": {
+    "html": "live_check.html",          // 裸跑时输出的 Folium 交互地图
+    "svg": "live_svg.html",             // 裸跑时输出的独立 SVG 地图
+    "cache": "live_test.json"           // 取数结果缓存，供 --from-cache 复用
+  }
 }
 ```
+
+（示例中的 `//` 注释仅为说明，实际 `config.json` 里不能写注释。）
 
 `CHANGE_ME` 是占位符，程序遇到占位符会直接报错提醒，不会拿假值去连库。
 

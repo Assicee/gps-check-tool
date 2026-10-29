@@ -1,4 +1,5 @@
 {
+  "mode": "db",
   "mysql": {
     "host": "127.0.0.1",
     "port": 3306,
@@ -19,6 +20,15 @@
   },
   "query": {
     "route_network_id": null,
-    "points_field": "points"
+    "points_field": "points",
+    "vins": [],
+    "start": null,
+    "end": null,
+    "minutes": 30
+  },
+  "output": {
+    "html": "check.html",
+    "svg": "check.svg.html",
+    "cache": "fetch_cache.json"
   }
 }

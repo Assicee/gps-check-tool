@@ -9,6 +9,7 @@ All functions return coordinates in the project-internal convention: (lat, lon) 
 import base64
 import json
 import re
+from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
 # Point fields allowed in the `path` table (whitelist to keep the column name injection-safe).
@@ -203,13 +204,30 @@ def fetch_track_from_tdengine(cfg: dict, vins: Optional[List[str]] = None,
     def esc(v: str) -> str:
         return str(v).replace("'", "''")
 
+    def _to_utc(ts: str) -> str:
+        """Timestamps without a timezone marker (e.g. '2026-10-29 13:30:00') are read as
+        *local* time and converted to UTC ISO with a Z suffix, so config files can be
+        written in Beijing time. Strings already carrying Z / +hh:mm / -hh:mm pass through."""
+        s = str(ts).strip().replace('/', '-')
+        if s.endswith('Z') or re.search(r'[+-]\d{2}:?\d{2}$', s):
+            return s
+        for fmt in ('%Y-%m-%dT%H:%M:%S.%f', '%Y-%m-%dT%H:%M:%S', '%Y-%m-%d %H:%M:%S.%f',
+                    '%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M', '%Y-%m-%d'):
+            try:
+                dt = datetime.strptime(s, fmt)
+            except ValueError:
+                continue
+            dt = dt.astimezone().astimezone(timezone.utc)  # attach local tz, then convert
+            return dt.strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
+        return s
+
     where = []
     if vins:
         where.append("vin IN (%s)" % ",".join("'%s'" % esc(v) for v in vins))
     if start:
-        where.append(f"ts >= '{esc(start)}'")
+        where.append(f"ts >= '{esc(_to_utc(start))}'")
     if end:
-        where.append(f"ts <= '{esc(end)}'")
+        where.append(f"ts <= '{esc(_to_utc(end))}'")
 
     sql = ("SELECT ts, longitude, latitude, vin, speed, heading FROM %s" % stable)
     if where:
